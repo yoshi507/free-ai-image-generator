@@ -113,26 +113,6 @@ const handler = createMcpHandler((server) => {
       }
     }
   );
-
-  // Expose available styles as a resource
-  server.registerResource(
-    "styles",
-    "pixelforge://styles",
-    {
-      title: "Available Style Presets",
-      description: "List of built-in style presets for generate_image",
-      mimeType: "application/json",
-    },
-    async () => ({
-      contents: [
-        {
-          uri: "pixelforge://styles",
-          mimeType: "application/json",
-          text: JSON.stringify(STYLE_PRESETS, null, 2),
-        },
-      ],
-    })
-  );
 });
 
 export { handler as GET, handler as POST, handler as DELETE };
