@@ -1,18 +1,12 @@
 #!/usr/bin/env node
 /**
- * PixelForge MCP Server
- * Exposes free unlimited image generation to any MCP-compatible AI agent.
- *
- * Usage:
- *   npx tsx mcp/server.ts
- *   or: npm run mcp
+ * PixelForge local MCP server (stdio)
+ * Run with: cd mcp && npm install && npm start
  */
 
 import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import { z } from "zod";
-
-// ─── Image generation (same logic as the website) ───────────────────────────
 
 const STYLE_PRESETS = [
   { label: "Documentary", value: "photorealistic, highly detailed, natural light, 8k" },
@@ -23,16 +17,14 @@ const STYLE_PRESETS = [
   { label: "Render", value: "3d render, octane, physically based materials" },
 ] as const;
 
-type GenerateParams = {
+function buildImageUrl(params: {
   prompt: string;
   style?: string;
   width?: number;
   height?: number;
   model?: string;
   seed?: number;
-};
-
-function buildImageUrl(params: GenerateParams) {
+}) {
   const fullPrompt = params.style
     ? `${params.prompt.trim()}, ${params.style}`
     : params.prompt.trim();
@@ -46,8 +38,6 @@ function buildImageUrl(params: GenerateParams) {
   return { url, seed, fullPrompt };
 }
 
-// ─── MCP Server ─────────────────────────────────────────────────────────────
-
 const server = new McpServer({
   name: "pixelforge",
   version: "1.0.0",
@@ -59,57 +49,29 @@ server.registerTool(
     title: "Generate Image",
     description:
       "Generate a free AI image from a text prompt using PixelForge (Pollinations / Flux). " +
-      "Returns a direct image URL. No API key or account required. " +
-      "Supports optional style presets, dimensions, and model selection. " +
-      "Cannot edit existing images. Text rendering is limited.",
+      "Returns a direct image URL. No API key or account required.",
     inputSchema: {
-      prompt: z
-        .string()
-        .min(2)
-        .max(1500)
-        .describe("The text description of the image to generate"),
+      prompt: z.string().min(2).max(1500).describe("The text description of the image to generate"),
       style: z
-        .enum([
-          "Documentary",
-          "Editorial",
-          "Ink",
-          "Studio",
-          "Noir",
-          "Render",
-          "",
-        ])
+        .enum(["Documentary", "Editorial", "Ink", "Studio", "Noir", "Render", ""])
         .optional()
         .default("")
-        .describe("Optional style preset to append to the prompt"),
-      width: z
-        .number()
-        .int()
-        .min(256)
-        .max(2048)
-        .optional()
-        .default(1024)
-        .describe("Image width in pixels"),
-      height: z
-        .number()
-        .int()
-        .min(256)
-        .max(2048)
-        .optional()
-        .default(1024)
-        .describe("Image height in pixels"),
-      model: z
-        .enum(["flux", "turbo", "gptimage"])
-        .optional()
-        .default("flux")
-        .describe("Generation model (flux is recommended)"),
-      seed: z
-        .number()
-        .int()
-        .optional()
-        .describe("Optional seed for reproducible results"),
+        .describe("Optional style preset"),
+      width: z.number().int().min(256).max(2048).optional().default(1024),
+      height: z.number().int().min(256).max(2048).optional().default(1024),
+      model: z.enum(["flux", "turbo", "gptimage"]).optional().default("flux"),
+      seed: z.number().int().optional(),
     },
   },
-  async ({ prompt, style, width, height, model, seed }) => {
+  async (args: {
+    prompt: string;
+    style?: string;
+    width?: number;
+    height?: number;
+    model?: string;
+    seed?: number;
+  }) => {
+    const { prompt, style, width, height, model, seed } = args;
     try {
       const styleValue =
         STYLE_PRESETS.find((p) => p.label === style)?.value ?? (style || undefined);
@@ -126,7 +88,7 @@ server.registerTool(
       return {
         content: [
           {
-            type: "text",
+            type: "text" as const,
             text: JSON.stringify(
               {
                 success: true,
@@ -143,7 +105,7 @@ server.registerTool(
             ),
           },
           {
-            type: "text",
+            type: "text" as const,
             text: `Image generated successfully.\n\n**URL:** ${result.url}\n\n**Prompt used:** ${result.fullPrompt}`,
           },
         ],
@@ -152,35 +114,10 @@ server.registerTool(
       const message = err instanceof Error ? err.message : "Unknown error";
       return {
         isError: true,
-        content: [
-          {
-            type: "text",
-            text: `Failed to generate image: ${message}`,
-          },
-        ],
+        content: [{ type: "text" as const, text: `Failed to generate image: ${message}` }],
       };
     }
   }
-);
-
-// Also expose a simple list of available styles as a resource
-server.registerResource(
-  "styles",
-  "pixelforge://styles",
-  {
-    title: "Available Style Presets",
-    description: "List of built-in style presets for generate_image",
-    mimeType: "application/json",
-  },
-  async () => ({
-    contents: [
-      {
-        uri: "pixelforge://styles",
-        mimeType: "application/json",
-        text: JSON.stringify(STYLE_PRESETS, null, 2),
-      },
-    ],
-  })
 );
 
 async function main() {

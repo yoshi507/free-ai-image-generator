@@ -3,9 +3,6 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "bin": {
-    "pixelforge-mcp": "./server.ts"
-  },
   "scripts": {
     "start": "tsx server.ts",
     "mcp": "tsx server.ts"
