@@ -14,6 +14,7 @@ import {
   Trash2,
   Image as ImageIcon,
   Zap,
+  Bot,
 } from "lucide-react";
 import { STYLE_PRESETS, buildImageUrl } from "@/lib/pollinations";
 
@@ -185,30 +186,42 @@ export default function Home() {
               <Sparkles className="size-4 text-primary" strokeWidth={1.75} />
             </div>
             <div>
-              <p className="font-[family-name:var(--font-display)] text-lg leading-tight tracking-tight">
-                PixelForge
-              </p>
+              <div className="flex items-center gap-2">
+                <p className="font-[family-name:var(--font-display)] text-lg leading-tight tracking-tight">
+                  PixelForge
+                </p>
+                <span className="rounded-md bg-subtle border border-border px-1.5 py-0.5 text-[10px] font-medium text-muted tabular-nums">
+                  v0.5
+                </span>
+              </div>
               <p className="text-xs text-faint">Image API</p>
             </div>
           </div>
-          <nav className="hidden md:flex items-center gap-1">
-            {TABS.map((item) => (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => setTab(item.id)}
-                className={cn(
-                  "flex h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors",
-                  tab === item.id
-                    ? "bg-subtle text-fg"
-                    : "text-muted hover:text-fg hover:bg-subtle/60"
-                )}
-              >
-                <item.icon className="size-4" strokeWidth={1.75} />
-                {item.label}
-              </button>
-            ))}
-          </nav>
+
+          <div className="flex items-center gap-3">
+            <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-border bg-subtle px-2.5 py-1 text-[11px] font-medium text-muted">
+              <Bot className="size-3.5 text-primary" strokeWidth={1.75} />
+              MCP Ready
+            </span>
+            <nav className="hidden md:flex items-center gap-1">
+              {TABS.map((item) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  onClick={() => setTab(item.id)}
+                  className={cn(
+                    "flex h-11 items-center gap-2 rounded-lg px-3 text-sm font-medium transition-colors",
+                    tab === item.id
+                      ? "bg-subtle text-fg"
+                      : "text-muted hover:text-fg hover:bg-subtle/60"
+                  )}
+                >
+                  <item.icon className="size-4" strokeWidth={1.75} />
+                  {item.label}
+                </button>
+              ))}
+            </nav>
+          </div>
         </div>
         <div className="flex md:hidden border-t border-border">
           {TABS.map((item) => (
@@ -238,7 +251,7 @@ export default function Home() {
               </h1>
               <p className="mt-3 text-muted leading-relaxed">
                 Describe a scene. PixelForge returns a still from open models —
-                free, unlimited, no account.
+                free, unlimited, no account. Now with MCP for AI agents.
               </p>
             </div>
 
@@ -484,15 +497,16 @@ export default function Home() {
           <section className="mx-auto max-w-2xl space-y-6">
             <div>
               <h2 className="font-[family-name:var(--font-display)] text-2xl tracking-tight">
-                API
+                API & MCP
               </h2>
               <p className="mt-2 text-sm text-muted">
-                Call PixelForge from any client that can POST JSON.
+                Call PixelForge from any client that can POST JSON, or connect AI agents via MCP.
               </p>
             </div>
+
             <div className="rounded-2xl border border-border bg-surface p-5 space-y-5">
               <div>
-                <p className="text-sm font-medium text-muted mb-2">Endpoint</p>
+                <p className="text-sm font-medium text-muted mb-2">REST Endpoint</p>
                 <code className="block rounded-xl bg-bg border border-border px-3 py-3 text-sm font-mono text-fg">
                   POST /api/v1/generate
                 </code>
@@ -515,6 +529,32 @@ export default function Home() {
                 </pre>
               </div>
             </div>
+
+            <div className="rounded-2xl border border-border bg-surface p-5 space-y-4">
+              <div className="flex items-center gap-2">
+                <Bot className="size-4 text-primary" strokeWidth={1.75} />
+                <h3 className="font-medium">MCP Endpoint</h3>
+                <span className="rounded-md bg-subtle border border-border px-1.5 py-0.5 text-[10px] font-medium text-muted">
+                  Streamable HTTP
+                </span>
+              </div>
+              <code className="block rounded-xl bg-bg border border-border px-3 py-3 text-sm font-mono text-fg">
+                /api/mcp
+              </code>
+              <p className="text-sm text-muted leading-relaxed">
+                Point Cursor, Claude Desktop, or any MCP client at this URL.
+                Authentication: <strong className="text-fg">none</strong> — fully open,
+                same as the free generation API. No OAuth, no DCR, no API key required.
+              </p>
+              <pre className="rounded-xl bg-bg border border-border px-3 py-3 text-xs font-mono text-muted overflow-x-auto">{`{
+  "mcpServers": {
+    "pixelforge": {
+      "url": "https://YOUR-SITE.vercel.app/api/mcp"
+    }
+  }
+}`}</pre>
+            </div>
+
             <div className="rounded-2xl border border-border bg-surface p-5">
               <h3 className="font-medium">Who renders the image</h3>
               <p className="mt-2 text-sm text-muted leading-relaxed">
@@ -528,7 +568,7 @@ export default function Home() {
       </main>
 
       <footer className="border-t border-border py-6 text-center text-xs text-faint">
-        PixelForge · open models via Pollinations
+        PixelForge v0.5 · open models via Pollinations · MCP Ready
       </footer>
     </div>
   );
