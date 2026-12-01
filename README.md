@@ -1,6 +1,6 @@
 # PixelForge — Free AI Image Generation API
 
-Professional free AI image generator with built-in API keys **and MCP support** for AI agents.
+Professional free AI image generator with built-in API keys **and full MCP support** for AI agents.
 
 ## Features
 
@@ -8,7 +8,7 @@ Professional free AI image generator with built-in API keys **and MCP support** 
 - Create & manage API keys (browser localStorage)
 - Generation history
 - Full API docs
-- **MCP server** — connect Cursor, Claude Desktop, Claude Code, or any MCP agent
+- **MCP server** (local stdio + remote Streamable HTTP)
 - No accounts, no env vars, no paid services
 
 ## Deploy free on Vercel
@@ -25,11 +25,44 @@ curl -X POST https://YOUR-SITE.vercel.app/api/v1/generate \
   -d '{"prompt": "a quiet harbour at dawn"}'
 ```
 
-## MCP (for AI Agents) 🤖
+## MCP for AI Agents 🤖
 
-PixelForge includes a ready-to-use MCP server so your AI agents can generate images directly.
+PixelForge exposes a `generate_image` tool so Cursor, Claude Desktop, Claude Code, and any MCP client can generate images directly.
 
-### Quick start
+### 1. Remote MCP (recommended — no install)
+
+Once deployed, point any MCP client at:
+
+```
+https://YOUR-SITE.vercel.app/api/mcp
+```
+
+**Cursor example** (`.cursor/mcp.json` or global config):
+
+```json
+{
+  "mcpServers": {
+    "pixelforge": {
+      "url": "https://YOUR-SITE.vercel.app/api/mcp"
+    }
+  }
+}
+```
+
+For clients that only support stdio, use the proxy:
+
+```json
+{
+  "mcpServers": {
+    "pixelforge": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://YOUR-SITE.vercel.app/api/mcp"]
+    }
+  }
+}
+```
+
+### 2. Local MCP (stdio)
 
 ```bash
 cd mcp
@@ -37,22 +70,7 @@ npm install
 npm start
 ```
 
-### Connect to Cursor
-
-Add this to your Cursor MCP config (`~/.cursor/mcp.json` or project `.cursor/mcp.json`):
-
-```json
-{
-  "mcpServers": {
-    "pixelforge": {
-      "command": "npx",
-      "args": ["tsx", "/absolute/path/to/free-ai-image-generator/mcp/server.ts"]
-    }
-  }
-}
-```
-
-Or after `npm install` inside the `mcp` folder:
+Then in Cursor / Claude Desktop:
 
 ```json
 {
@@ -61,24 +79,6 @@ Or after `npm install` inside the `mcp` folder:
       "command": "npx",
       "args": ["tsx", "server.ts"],
       "cwd": "/absolute/path/to/free-ai-image-generator/mcp"
-    }
-  }
-}
-```
-
-### Connect to Claude Desktop
-
-Edit `claude_desktop_config.json`:
-
-**macOS:** `~/Library/Application Support/Claude/claude_desktop_config.json`  
-**Windows:** `%APPDATA%\\Claude\\claude_desktop_config.json`
-
-```json
-{
-  "mcpServers": {
-    "pixelforge": {
-      "command": "npx",
-      "args": ["tsx", "/absolute/path/to/free-ai-image-generator/mcp/server.ts"]
     }
   }
 }
@@ -93,18 +93,18 @@ Edit `claude_desktop_config.json`:
 **Parameters:**
 
 - `prompt` (required) — text description
-- `style` (optional) — `Documentary` | `Editorial` | `Ink` | `Studio` | `Noir` | `Render`
+- `style` (optional) — `Documentary` \| `Editorial` \| `Ink` \| `Studio` \| `Noir` \| `Render`
 - `width` / `height` (optional, default 1024)
-- `model` (optional) — `flux` (recommended) | `turbo` | `gptimage`
+- `model` (optional) — `flux` (recommended) \| `turbo` \| `gptimage`
 - `seed` (optional) — for reproducibility
 
-### Example agent call
+### Example
 
-```
-Generate an image of a quiet harbour at dawn, documentary style
-```
+Agent prompt:
 
-The agent will call `generate_image` and get back a ready-to-use image URL.
+> Generate an image of a quiet harbour at dawn, documentary style
+
+→ calls `generate_image` → returns a ready-to-use image URL.
 
 ## Local development
 
@@ -113,7 +113,9 @@ npm install
 npm run dev
 ```
 
-For the MCP server only:
+MCP endpoint will be available at `http://localhost:3000/api/mcp`.
+
+For the standalone stdio server:
 
 ```bash
 cd mcp && npm install && npm start
