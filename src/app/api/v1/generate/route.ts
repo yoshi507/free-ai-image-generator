@@ -1,26 +1,20 @@
 import { NextRequest, NextResponse } from "next/server";
 import { buildImageUrl } from "@/lib/pollinations";
+import { parseGenerateBody } from "@/lib/validate";
 
 export async function POST(req: NextRequest) {
   try {
-    const body = await req.json();
-    const prompt = typeof body.prompt === "string" ? body.prompt : "";
-    if (prompt.trim().length < 2) {
-      return NextResponse.json(
-        { error: "Prompt is required and must be at least 2 characters" },
-        { status: 400 }
-      );
+    const body = await req.json().catch(() => null);
+    const parsed = parseGenerateBody(body);
+    if (!parsed.ok) {
+      return NextResponse.json({ error: parsed.error }, { status: 400 });
     }
-
-    const style = typeof body.style === "string" ? body.style : "";
-    const width = typeof body.width === "number" ? body.width : 1024;
-    const height = typeof body.height === "number" ? body.height : 1024;
-    const model = typeof body.model === "string" ? body.model : "flux";
+    const { prompt, style, width, height, model, seed } = parsed.value;
 
     const authHeader = req.headers.get("authorization");
     const apiKeyUsed = Boolean(authHeader?.startsWith("Bearer "));
 
-    const result = buildImageUrl({ prompt, style, width, height, model });
+    const result = buildImageUrl({ prompt, style, width, height, model, seed });
 
     return NextResponse.json({
       success: true,

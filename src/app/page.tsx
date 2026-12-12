@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   Sparkles,
   Key,
@@ -15,8 +15,39 @@ import {
   Image as ImageIcon,
   Zap,
   Bot,
+  Layers,
+  Shuffle,
+  Bookmark,
+  X,
+  DownloadCloud,
 } from "lucide-react";
 import { STYLE_PRESETS, buildImageUrl } from "@/lib/pollinations";
+import { RateLimitedQueue, type QueueTaskStatus } from "@/lib/queue";
+import {
+  BUILTIN_PRESETS,
+  CUSTOM_PRESETS_KEY,
+  MODELS,
+  SIZE_PRESETS,
+  parseCustomPresets,
+  serializeCustomPresets,
+  upsertCustomPreset,
+  type Preset,
+} from "@/lib/presets";
+
+type JobState = {
+  index: number;
+  status: QueueTaskStatus;
+  attempt: number;
+  url?: string;
+  error?: string;
+};
+
+const BATCH_COUNTS = [1, 2, 4, 6, 8] as const;
+
+type InstallPromptEvent = Event & {
+  prompt: () => Promise<void>;
+  userChoice: Promise<{ outcome: string }>;
+};
 
 type GeneratedImage = {
   id: string;
@@ -66,6 +97,16 @@ export default function Home() {
   const [apiKeys, setApiKeys] = useState<ApiKey[]>([]);
   const [keyName, setKeyName] = useState("");
   const [copied, setCopied] = useState<string | null>(null);
+  const [width, setWidth] = useState(1024);
+  const [height, setHeight] = useState(1024);
+  const [model, setModel] = useState("flux");
+  const [batchCount, setBatchCount] = useState<number>(1);
+  const [jobs, setJobs] = useState<JobState[]>([]);
+  const [batchResults, setBatchResults] = useState<GeneratedImage[]>([]);
+  const [customPresets, setCustomPresets] = useState<Preset[]>([]);
+  const [presetName, setPresetName] = useState("");
+  const [installPrompt, setInstallPrompt] = useState<InstallPromptEvent | null>(null);
+  const queueRef = useRef<RateLimitedQueue | null>(null);
 
   useEffect(() => {
     try {
@@ -73,8 +114,15 @@ export default function Home() {
       if (h) setHistory(JSON.parse(h));
       const k = localStorage.getItem("pixelforge-keys");
       if (k) setApiKeys(JSON.parse(k));
+      setCustomPresets(parseCustomPresets(localStorage.getItem(CUSTOM_PRESETS_KEY)));
     } catch {}
     setHydrated(true);
+    const onInstall = (e: Event) => {
+      e.preventDefault();
+      setInstallPrompt(e as InstallPromptEvent);
+    };
+    window.addEventListener("beforeinstallprompt", onInstall);
+    return () => window.removeEventListener("beforeinstallprompt", onInstall);
   }, []);
 
   useEffect(() => {
@@ -87,61 +135,159 @@ export default function Home() {
     localStorage.setItem("pixelforge-keys", JSON.stringify(apiKeys));
   }, [apiKeys, hydrated]);
 
-  async function generate() {
-    if (!prompt.trim()) return;
+  useEffect(() => {
+    if (!hydrated) return;
+    localStorage.setItem(CUSTOM_PRESETS_KEY, serializeCustomPresets(customPresets));
+  }, [customPresets, hydrated]);
+
+  async function generateOne(seed: number): Promise<GeneratedImage> {
+    const res = await fetch("/api/v1/generate", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ prompt: prompt.trim(), style, width, height, model, seed }),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok || !data.success || !data.image_url) {
+      const err = new Error(data.error || "Generation failed") as Error & {
+        status?: number;
+        retryAfterMs?: number;
+      };
+      err.status = res.status;
+      const retryAfter = Number(res.headers.get("retry-after"));
+      if (Number.isFinite(retryAfter) && retryAfter > 0) {
+        err.retryAfterMs = retryAfter * 1000;
+      }
+      throw err;
+    }
+    try {
+      await preload(data.image_url);
+    } catch {
+      // Upstream image not ready / rate limited: retryable via the queue.
+      const err = new Error("Image failed to load") as Error & { status?: number };
+      err.status = 502;
+      throw err;
+    }
+    return {
+      id: crypto.randomUUID(),
+      prompt: data.prompt || prompt,
+      url: data.image_url,
+      createdAt: Date.now(),
+    };
+  }
+
+  async function generateBatch(count: number) {
+    if (!prompt.trim() || loading) return;
     setLoading(true);
     setError(null);
-    setCurrentUrl(null);
-    try {
-      const res = await fetch("/api/v1/generate", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          prompt: prompt.trim(),
-          style,
-          width: 1024,
-          height: 1024,
-        }),
-      });
-      const data = await res.json();
-      if (!res.ok || !data.success || !data.image_url) {
-        throw new Error(data.error || "Generation failed");
-      }
-      await preload(data.image_url);
-      setCurrentUrl(data.image_url);
-      setHistory((prev) =>
-        [
-          {
-            id: crypto.randomUUID(),
-            prompt: data.prompt || prompt,
-            url: data.image_url,
-            createdAt: Date.now(),
-          },
-          ...prev,
-        ].slice(0, 36)
-      );
-    } catch (err) {
-      const fallback = buildImageUrl({ prompt, style });
+    if (count === 1) setCurrentUrl(null);
+    setBatchResults([]);
+    setJobs(
+      Array.from({ length: count }, (_, index) => ({
+        index,
+        status: "queued" as QueueTaskStatus,
+        attempt: 0,
+      }))
+    );
+    const queue = new RateLimitedQueue({
+      concurrency: 2,
+      minIntervalMs: 1500,
+      maxRetries: 3,
+      baseDelayMs: 2000,
+    });
+    queueRef.current = queue;
+    const tasks = Array.from({ length: count }, () => async () => {
+      // Fresh seed per attempt: retries and variations never collide.
       try {
+        return await generateOne(Math.floor(Math.random() * 1_000_000));
+      } catch (err) {
+        const status = (err as { status?: number }).status;
+        if (status === 429 || (status && status < 500)) throw err; // 429: let the queue back off
+        // Fall back to a direct Pollinations URL before giving up to retry.
+        const fallback = buildImageUrl({
+          prompt,
+          style,
+          width,
+          height,
+          model,
+          seed: Math.floor(Math.random() * 1_000_000),
+        });
         await preload(fallback.url);
-        setCurrentUrl(fallback.url);
-        setHistory((prev) =>
-          [
-            {
-              id: crypto.randomUUID(),
-              prompt: fallback.fullPrompt,
-              url: fallback.url,
-              createdAt: Date.now(),
-            },
-            ...prev,
-          ].slice(0, 36)
-        );
-      } catch {
-        setError(err instanceof Error ? err.message : "Could not generate image");
+        return {
+          id: crypto.randomUUID(),
+          prompt: fallback.fullPrompt,
+          url: fallback.url,
+          createdAt: Date.now(),
+        } satisfies GeneratedImage;
       }
-    } finally {
-      setLoading(false);
+    });
+    const settled = await queue.runAll(tasks, (update) => {
+      setJobs((prev) =>
+        prev.map((job) =>
+          job.index === update.index
+            ? {
+                ...job,
+                status: update.status,
+                attempt: update.attempt,
+                url: update.result?.url ?? job.url,
+                error:
+                  update.status === "failed"
+                    ? update.error instanceof Error
+                      ? update.error.message
+                      : "Failed"
+                    : job.error,
+              }
+            : job
+        )
+      );
+      if (update.status === "done" && update.result) {
+        const image = update.result;
+        setBatchResults((prev) => [...prev, image]);
+        setCurrentUrl(image.url);
+        setHistory((prev) => [image, ...prev].slice(0, 36));
+      }
+    });
+    const failed = settled.filter((r) => r.status === "rejected").length;
+    const cancelled = settled.filter((r) => r.status === "cancelled").length;
+    if (failed > 0) {
+      setError(
+        `${failed} of ${count} image${count === 1 ? "" : "s"} failed after retries — the free upstream may be rate limiting. Try again in a moment.`
+      );
+    } else if (cancelled > 0) {
+      setError(`Cancelled — ${cancelled} image${cancelled === 1 ? "" : "s"} not generated.`);
     }
+    queueRef.current = null;
+    setLoading(false);
+  }
+
+  function generate() {
+    return generateBatch(batchCount);
+  }
+
+  function variations() {
+    return generateBatch(4);
+  }
+
+  function applyPreset(preset: Preset) {
+    setStyle(preset.style);
+    setWidth(preset.width);
+    setHeight(preset.height);
+    setModel(preset.model);
+  }
+
+  function savePreset() {
+    const name = presetName.trim();
+    if (!name) return;
+    setCustomPresets((prev) =>
+      upsertCustomPreset(prev, {
+        id: `custom-${crypto.randomUUID()}`,
+        name: name.slice(0, 40),
+        style,
+        width,
+        height,
+        model,
+      })
+    );
+    setPresetName("");
   }
 
   function createKey() {
@@ -191,7 +337,7 @@ export default function Home() {
                   PixelForge
                 </p>
                 <span className="rounded-md bg-subtle border border-border px-1.5 py-0.5 text-[10px] font-medium text-muted tabular-nums">
-                  v0.5
+                  v0.6
                 </span>
               </div>
               <p className="text-xs text-faint">Image API</p>
@@ -199,6 +345,19 @@ export default function Home() {
           </div>
 
           <div className="flex items-center gap-3">
+            {installPrompt && (
+              <button
+                type="button"
+                onClick={() => {
+                  void installPrompt.prompt();
+                  void installPrompt.userChoice.then(() => setInstallPrompt(null));
+                }}
+                className="inline-flex items-center gap-1.5 rounded-full border border-primary/60 bg-subtle px-2.5 py-1 text-[11px] font-medium text-fg hover:border-primary"
+              >
+                <DownloadCloud className="size-3.5" strokeWidth={1.75} />
+                Install app
+              </button>
+            )}
             <span className="hidden sm:inline-flex items-center gap-1.5 rounded-full border border-border bg-subtle px-2.5 py-1 text-[11px] font-medium text-muted">
               <Bot className="size-3.5 text-primary" strokeWidth={1.75} />
               MCP Ready
@@ -292,6 +451,125 @@ export default function Home() {
                   </button>
                 ))}
               </div>
+              <p className="mt-5 mb-3 text-sm font-medium text-muted">Size</p>
+              <div className="flex flex-wrap gap-2">
+                {SIZE_PRESETS.map((size) => (
+                  <button
+                    key={size.label}
+                    type="button"
+                    onClick={() => { setWidth(size.width); setHeight(size.height); }}
+                    className={cn(
+                      "h-10 px-3 rounded-lg text-sm font-medium border transition-colors",
+                      width === size.width && height === size.height
+                        ? "bg-primary text-primary-fg border-primary"
+                        : "bg-subtle text-muted border-border hover:text-fg"
+                    )}
+                  >
+                    {size.label} <span className="opacity-70 tabular-nums">{size.width}×{size.height}</span>
+                  </button>
+                ))}
+              </div>
+
+              <p className="mt-5 mb-3 text-sm font-medium text-muted">Model</p>
+              <div className="flex flex-wrap gap-2">
+                {MODELS.map((m) => (
+                  <button
+                    key={m.value}
+                    type="button"
+                    onClick={() => setModel(m.value)}
+                    className={cn(
+                      "h-10 px-3 rounded-lg text-sm font-medium border transition-colors",
+                      model === m.value
+                        ? "bg-primary text-primary-fg border-primary"
+                        : "bg-subtle text-muted border-border hover:text-fg"
+                    )}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+
+              <p className="mt-5 mb-3 flex items-center gap-1.5 text-sm font-medium text-muted">
+                <Bookmark className="size-4" strokeWidth={1.75} /> Presets
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {BUILTIN_PRESETS.map((preset) => (
+                  <button
+                    key={preset.id}
+                    type="button"
+                    title={`${preset.width}×${preset.height} · ${preset.model}`}
+                    onClick={() => applyPreset(preset)}
+                    className="h-10 px-3 rounded-lg text-sm font-medium border bg-subtle text-muted border-border hover:text-fg transition-colors"
+                  >
+                    {preset.name}
+                  </button>
+                ))}
+                {customPresets.map((preset) => (
+                  <span
+                    key={preset.id}
+                    className="inline-flex h-10 items-center rounded-lg border border-primary/50 bg-subtle text-sm font-medium text-fg"
+                  >
+                    <button
+                      type="button"
+                      title={`${preset.width}×${preset.height} · ${preset.model}`}
+                      onClick={() => applyPreset(preset)}
+                      className="h-full px-3"
+                    >
+                      {preset.name}
+                    </button>
+                    <button
+                      type="button"
+                      aria-label={`Delete preset ${preset.name}`}
+                      onClick={() =>
+                        setCustomPresets((prev) => prev.filter((x) => x.id !== preset.id))
+                      }
+                      className="flex h-full items-center px-2 text-faint hover:text-danger"
+                    >
+                      <X className="size-3.5" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+              <div className="mt-3 flex flex-col sm:flex-row gap-3">
+                <input
+                  value={presetName}
+                  onChange={(e) => setPresetName(e.target.value)}
+                  placeholder="Save current style + size + model as…"
+                  maxLength={40}
+                  className="h-11 flex-1 rounded-xl border border-border bg-bg px-3 text-sm text-fg placeholder:text-faint focus:outline-none focus:border-border-strong focus:ring-2 focus:ring-primary/30"
+                  onKeyDown={(e) => { if (e.key === "Enter") savePreset(); }}
+                />
+                <button
+                  type="button"
+                  disabled={!presetName.trim()}
+                  onClick={savePreset}
+                  className="flex h-11 items-center justify-center gap-2 rounded-xl border border-border bg-subtle px-5 text-sm font-medium text-fg hover:border-border-strong disabled:opacity-40"
+                >
+                  <Plus className="size-4" /> Save preset
+                </button>
+              </div>
+
+              <p className="mt-5 mb-3 flex items-center gap-1.5 text-sm font-medium text-muted">
+                <Layers className="size-4" strokeWidth={1.75} /> Batch
+                <span className="font-normal text-faint">— queued, max 2 at a time</span>
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {BATCH_COUNTS.map((count) => (
+                  <button
+                    key={count}
+                    type="button"
+                    onClick={() => setBatchCount(count)}
+                    className={cn(
+                      "h-10 px-3 rounded-lg text-sm font-medium border transition-colors tabular-nums",
+                      batchCount === count
+                        ? "bg-primary text-primary-fg border-primary"
+                        : "bg-subtle text-muted border-border hover:text-fg"
+                    )}
+                  >
+                    {count === 1 ? "Single" : `${count} images`}
+                  </button>
+                ))}
+              </div>
               <button
                 type="button"
                 disabled={loading || !prompt.trim()}
@@ -306,7 +584,7 @@ export default function Home() {
                 ) : (
                   <>
                     <Zap className="size-4" strokeWidth={1.75} />
-                    Generate
+                    {batchCount === 1 ? "Generate" : `Generate ${batchCount} images`}
                   </>
                 )}
               </button>
@@ -315,9 +593,98 @@ export default function Home() {
               )}
             </div>
 
+
+            {jobs.length > 0 && (
+              <div className="rounded-2xl border border-border bg-surface p-5">
+                <div className="flex items-center justify-between gap-3">
+                  <p className="text-sm font-medium text-muted">
+                    {loading ? "Generating" : "Batch"} —{" "}
+                    <span className="tabular-nums">
+                      {jobs.filter((j) => j.status === "done").length}/{jobs.length} done
+                    </span>
+                  </p>
+                  {loading && (
+                    <button
+                      type="button"
+                      onClick={() => queueRef.current?.cancel()}
+                      className="flex h-9 items-center gap-1.5 rounded-lg border border-border bg-subtle px-3 text-sm hover:border-border-strong"
+                    >
+                      <X className="size-4" /> Cancel queue
+                    </button>
+                  )}
+                </div>
+                <div
+                  className="mt-3 h-2 overflow-hidden rounded-full bg-subtle"
+                  role="progressbar"
+                  aria-valuemin={0}
+                  aria-valuemax={jobs.length}
+                  aria-valuenow={jobs.filter((j) => ["done", "failed", "cancelled"].includes(j.status)).length}
+                >
+                  <div
+                    className="h-full rounded-full bg-primary transition-all duration-300"
+                    style={{
+                      width: `${(jobs.filter((j) => ["done", "failed", "cancelled"].includes(j.status)).length / jobs.length) * 100}%`,
+                    }}
+                  />
+                </div>
+                <ul className="mt-3 flex flex-wrap gap-2">
+                  {jobs.map((job) => (
+                    <li
+                      key={job.index}
+                      className={cn(
+                        "rounded-lg border px-2.5 py-1 text-xs font-medium tabular-nums",
+                        job.status === "done" && "border-ok/50 text-ok",
+                        job.status === "failed" && "border-danger/50 text-danger",
+                        job.status === "running" && "border-primary/60 text-fg",
+                        job.status === "retrying" && "border-danger/40 text-muted",
+                        (job.status === "queued" || job.status === "cancelled") &&
+                          "border-border text-faint"
+                      )}
+                      title={job.error}
+                    >
+                      #{job.index + 1} {job.status}
+                      {job.attempt > 1 ? ` · try ${job.attempt}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {batchResults.length > 1 && (
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                {batchResults.map((item) => (
+                  <div
+                    key={item.id}
+                    className="group relative overflow-hidden rounded-xl border border-border bg-subtle"
+                    style={{ aspectRatio: `${width} / ${height}` }}
+                  >
+                    <img src={item.url} alt="" className="h-full w-full object-cover" />
+                    <div className="absolute bottom-2 right-2 flex gap-1.5 opacity-0 group-hover:opacity-100 transition-opacity">
+                      <button
+                        type="button"
+                        aria-label="Download image"
+                        onClick={() => void download(item.url, item.prompt)}
+                        className="flex size-9 items-center justify-center rounded-lg bg-bg/80 border border-border backdrop-blur hover:bg-bg"
+                      >
+                        <Download className="size-4" />
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="View image"
+                        onClick={() => setCurrentUrl(item.url)}
+                        className="flex size-9 items-center justify-center rounded-lg bg-bg/80 border border-border backdrop-blur hover:bg-bg"
+                      >
+                        <ExternalLink className="size-4" />
+                      </button>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+
             {(currentUrl || loading) && (
               <div className="rounded-2xl border border-border bg-surface overflow-hidden">
-                <div className="relative aspect-square max-w-xl mx-auto bg-subtle">
+                <div className="relative max-w-xl mx-auto bg-subtle" style={{ aspectRatio: `${width} / ${height}` }}>
                   {loading && (
                     <div className="absolute inset-0 flex flex-col items-center justify-center gap-3">
                       <div className="size-10 rounded-full border-2 border-border-strong border-t-primary animate-spin" />
@@ -331,7 +698,15 @@ export default function Home() {
                         alt="Generated still"
                         className="h-full w-full object-cover"
                       />
-                      <div className="absolute bottom-4 right-4 flex gap-2">
+                      <div className="absolute bottom-4 right-4 flex flex-wrap justify-end gap-2">
+                        <button
+                          type="button"
+                          disabled={loading || !prompt.trim()}
+                          onClick={() => void variations()}
+                          className="flex h-10 items-center gap-1.5 rounded-lg bg-bg/80 border border-border px-3 text-sm backdrop-blur hover:bg-bg disabled:opacity-40"
+                        >
+                          <Shuffle className="size-4" /> 4 variations
+                        </button>
                         <button
                           type="button"
                           onClick={() => void download(currentUrl, prompt)}
@@ -549,7 +924,7 @@ export default function Home() {
               <pre className="rounded-xl bg-bg border border-border px-3 py-3 text-xs font-mono text-muted overflow-x-auto">{`{
   "mcpServers": {
     "pixelforge": {
-      "url": "https://YOUR-SITE.vercel.app/api/mcp"
+      "url": "https://free-ai-image-generator-yoshi507s-projects.vercel.app/api/mcp"
     }
   }
 }`}</pre>
@@ -568,7 +943,7 @@ export default function Home() {
       </main>
 
       <footer className="border-t border-border py-6 text-center text-xs text-faint">
-        PixelForge v0.5 · open models via Pollinations · MCP Ready
+        PixelForge v0.6 · open models via Pollinations · MCP Ready
       </footer>
     </div>
   );

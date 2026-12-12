@@ -2,9 +2,19 @@
 
 Professional free AI image generator with built-in API keys **and full MCP support** for AI agents.
 
+**Live:** https://free-ai-image-generator-yoshi507s-projects.vercel.app
+
 ## Features
 
 - Unlimited free image generation (Pollinations / Flux)
+- **Installable PWA** — add to home screen, offline shell, works like an app
+- **Batch generation** (up to 8) and **4 variations** of any result, run
+  through a rate-limit-aware queue (max 2 at once, spaced starts,
+  retry with backoff on 429/5xx, live progress, cancel)
+- **Presets** — built-in style/size/model presets, plus your own custom
+  presets saved in the browser
+- Size presets (Square / Portrait / Landscape / Wide / Story) and model
+  choice (Flux / Turbo / GPT Image)
 - Create & manage API keys (browser localStorage)
 - Generation history
 - Full API docs
@@ -15,12 +25,12 @@ Professional free AI image generator with built-in API keys **and full MCP suppo
 
 1. Import this repo on [vercel.com](https://vercel.com) (GitHub sign-in)
 2. Deploy with empty environment variables
-3. Live at `*.vercel.app`
+3. Live at `*.vercel.app` — this instance runs at https://free-ai-image-generator-yoshi507s-projects.vercel.app
 
 ## API
 
 ```bash
-curl -X POST https://YOUR-SITE.vercel.app/api/v1/generate \
+curl -X POST https://free-ai-image-generator-yoshi507s-projects.vercel.app/api/v1/generate \
   -H "Content-Type: application/json" \
   -d '{"prompt": "a quiet harbour at dawn"}'
 ```
@@ -34,7 +44,7 @@ PixelForge exposes a `generate_image` tool so Cursor, Claude Desktop, Claude Cod
 Once deployed, point any MCP client at:
 
 ```
-https://YOUR-SITE.vercel.app/api/mcp
+https://free-ai-image-generator-yoshi507s-projects.vercel.app/api/mcp
 ```
 
 **Cursor example** (`.cursor/mcp.json` or global config):
@@ -43,7 +53,7 @@ https://YOUR-SITE.vercel.app/api/mcp
 {
   "mcpServers": {
     "pixelforge": {
-      "url": "https://YOUR-SITE.vercel.app/api/mcp"
+      "url": "https://free-ai-image-generator-yoshi507s-projects.vercel.app/api/mcp"
     }
   }
 }
@@ -56,7 +66,7 @@ For clients that only support stdio, use the proxy:
   "mcpServers": {
     "pixelforge": {
       "command": "npx",
-      "args": ["-y", "mcp-remote", "https://YOUR-SITE.vercel.app/api/mcp"]
+      "args": ["-y", "mcp-remote", "https://free-ai-image-generator-yoshi507s-projects.vercel.app/api/mcp"]
     }
   }
 }
@@ -110,6 +120,7 @@ Agent prompt:
 
 ```bash
 npm install
+npm test        # queue / presets / API validation tests
 npm run dev
 ```
 
