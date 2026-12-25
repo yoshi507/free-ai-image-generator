@@ -21,6 +21,10 @@ Professional free AI image generator with built-in API keys **and full MCP suppo
 - **MCP server** (local stdio + remote Streamable HTTP)
 - No accounts, no env vars, no paid services
 
+## Linux ARM / Raspberry Pi
+
+Supported — PixelForge is a web app (architecture-independent in the browser, including on a Raspberry Pi), and self-hosting works on arm64 too (e.g. a Raspberry Pi running 64-bit Raspberry Pi OS) with arm64 Node.js: `npm install`, `npm run build`, `npm start`. No x86-only binary is shipped; `npm install` picks the linux-arm64 builds of Next.js's native dependencies automatically.
+
 ## Deploy free on Vercel
 
 1. Import this repo on [vercel.com](https://vercel.com) (GitHub sign-in)
